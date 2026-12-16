@@ -751,6 +751,102 @@ function renderPfMapping() {
 
 loaders.import = async () => { await loadPfProjects(); await loadHoursImports(); };
 
+// ------------------------------------------------------------------ starting data from the costing calculator
+const calc = { preview: null };
+const CALC_FIELDS = [["code", "מספר פרויקט"], ["customer", "לקוח"], ["manager", "מנהל/ת פרויקט"],
+  ["revenue", "מחיר מכירה (הכנסה)", "number"], ["start_date", "תאריך התחלה", "date"], ["end_date", "תאריך סיום", "date"]];
+
+async function calcRender() {
+  const r = calc.preview, p = r.project;
+  const [lines, projects] = await Promise.all([api("/api/budget-lines"), api("/api/projects")]);
+  calc.lines = Object.fromEntries(lines.map((l) => [l.code, l]));
+  $("#calc-target").innerHTML = `<label>לשמור ב-<select id="calc-pid">
+      <option value="">+ פרויקט חדש</option>
+      ${projects.map((x) => `<option value="${x.id}"${r.match?.id === x.id ? " selected" : ""}>עדכון: ${esc(x.name)}</option>`).join("")}
+    </select></label>
+    <label id="calc-name-wrap">שם הפרויקט <input id="calc-name" value="${esc(p.name || "")}" placeholder="חובה בפרויקט חדש"></label>`;
+  const nameVis = () => $("#calc-name-wrap").classList.toggle("hidden", !!$("#calc-pid").value);
+  $("#calc-pid").addEventListener("change", nameVis);
+  nameVis();
+  $("#calc-fields").innerHTML = CALC_FIELDS.map(([k, label, type]) =>
+    `<label>${label} <input data-cf="${k}" type="${type || "text"}" ${type === "number" ? 'min="0" step="any"' : ""} value="${esc(p[k] ?? "")}"></label>`).join("");
+  const from = (x) => x.rows.length ? `<span class="src-tag">מהקובץ: שורה ${x.rows.join(", ")}</span>` : '<span class="src-tag">לא נמצא בקובץ</span>';
+  const inp = (code, f, v, ph = "") => `<input class="bud" type="number" min="0" step="any" data-cl="${code}" data-f="${f}" value="${v ?? ""}" placeholder="${ph}">`;
+  $("#calc-lines").innerHTML = `<thead><tr><th>שורת תקציב</th><th class="num">שעות</th><th class="num">מחיר לשעה</th><th class="num">תקציב</th></tr></thead>
+    <tbody>${r.lines.map((x) => {
+      const l = calc.lines[x.code], isH = l.kind === "hours";
+      return `<tr><td><b>${esc(l.name)}</b>${from(x)}</td>
+        <td class="num">${isH ? inp(x.code, "hours", x.hours || "") : '<span class="muted">—</span>'}</td>
+        <td class="num">${isH ? inp(x.code, "rate", x.rate, l.rate != null ? `${nf.format(l.rate)} (מההגדרות)` : "מחיר") : '<span class="muted">—</span>'}</td>
+        <td class="num">${isH ? `<span data-total="${x.code}"></span>` : inp(x.code, "budget", x.budget || "")}</td></tr>`;
+    }).join("")}</tbody><tfoot><tr><td>סה"כ תקציב עלויות</td><td class="num" id="calc-th"></td><td></td><td class="num" id="calc-tb"></td></tr></tfoot>`;
+  calcTotals();
+  const notes = [];
+  if (r.match) notes.push(`<p class="learned">הפרויקט "${esc(r.match.name)}" כבר קיים, ולכן נבחר לעדכון. התקציב שלו יוחלף בנתונים מהקובץ.</p>`);
+  if (r.unrecognized.length) notes.push(`<p class="muted note">שורות שלא שויכו לאף שורת תקציב (לא נקלטות): ` +
+    r.unrecognized.map((u) => `שורה ${u.row} "${esc(u.text)}"${u.amount ? ` ${money(u.amount)}` : ""}${u.hours ? ` ${hf.format(u.hours)} שעות` : ""}`).join(" · ") + "</p>");
+  r.warnings.forEach((w) => notes.push(`<p class="muted note">${esc(w)}</p>`));
+  $("#calc-notes").innerHTML = notes.join("");
+  $("#calc-preview").classList.remove("hidden");
+}
+
+function calcValues() {
+  const lines = {};
+  for (const x of calc.preview.lines) {
+    const get = (f) => { const e = $(`[data-cl="${x.code}"][data-f="${f}"]`); return e && e.value !== "" ? +e.value : null; };
+    lines[x.code] = calc.lines[x.code].kind === "hours" ? { hours: get("hours") || 0, rate: get("rate") } : { budget: get("budget") || 0 };
+  }
+  return lines;
+}
+
+function calcTotals() {
+  const lines = calcValues();
+  let total = 0, hours = 0;
+  for (const [code, v] of Object.entries(lines)) {
+    if (calc.lines[code].kind === "hours") {
+      const t = (v.hours || 0) * (v.rate ?? calc.lines[code].rate ?? 0);
+      $(`[data-total="${code}"]`).textContent = money(t);
+      total += t; hours += v.hours || 0;
+    } else total += v.budget || 0;
+  }
+  $("#calc-th").textContent = hf.format(hours);
+  $("#calc-tb").textContent = money(total);
+}
+
+function initCalculator() {
+  const reset = () => { $("#calc-preview").classList.add("hidden"); $("#calc-file").value = ""; calc.preview = null; };
+  $("#calc-template").addEventListener("click", () => { window.location.href = "/api/calculator/template"; });
+  $("#calc-file").addEventListener("change", guard(async () => {
+    $("#calc-result").innerHTML = "";
+    const file = $("#calc-file").files[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      calc.preview = await api("/api/calculator/preview", { method: "POST", body: fd });
+    } catch (e) { reset(); throw e; }
+    await calcRender();
+  }));
+  $("#calc-lines").addEventListener("input", calcTotals);
+  $("#calc-cancel").addEventListener("click", reset);
+  $("#calc-save").addEventListener("click", guard(async () => {
+    const pid = $("#calc-pid").value ? +$("#calc-pid").value : null;
+    const body = { project_id: pid, name: $("#calc-name").value.trim(), lines: calcValues(), filename: calc.preview.filename };
+    for (const [k, , type] of CALC_FIELDS) {
+      const v = $(`[data-cf="${k}"]`).value.trim();
+      body[k] = type === "number" ? (v === "" ? null : +v) : v;
+    }
+    if (!pid && !body.name) throw new Error("יש לכתוב שם לפרויקט החדש");
+    if (pid && !confirm("התקציב של הפרויקט הקיים יוחלף בנתונים שעל המסך. להמשיך?")) return;
+    const r = await api("/api/calculator/apply", { json: body });
+    reset();
+    $("#calc-result").innerHTML = `<p>✔ נתוני ההתחלה נשמרו בפרויקט <b>${esc(r.project)}</b>.
+      <button class="link" id="calc-open">לפתיחת הפרויקט ←</button></p>`;
+    $("#calc-open").addEventListener("click", () => openProject(r.project_id));
+    toast("נתוני ההתחלה נשמרו");
+  }));
+}
+
 function initProjectFiles() {
   const closeMap = () => { $("#pf-map").classList.add("hidden"); $("#pf-file").value = ""; pf.preview = null; };
   $("#pf-file").addEventListener("change", guard(async () => { $("#pf-result").innerHTML = ""; await pfPreview(); }));
@@ -990,6 +1086,7 @@ function init() {
   initPurchases();
   initEmployees();
   initProjectFiles();
+  initCalculator();
   resetUserForm();
   guard(startup)();
 }

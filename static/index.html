@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>בקרה תקציבית לפרויקטים</title>
-  <link rel="stylesheet" href="/static/styles.css?v=9">
+  <link rel="stylesheet" href="/static/styles.css?v=10">
   <script src="/static/vendor/chart.umd.min.js"></script>
 </head>
 <body class="signed-out">
@@ -188,6 +188,27 @@
 
   <!-- ======================= IMPORT ======================= -->
   <section id="view-import" class="view">
+    <div class="card" id="calc-card">
+      <h3>נתוני התחלה מהמחשבון</h3>
+      <p class="muted">קובץ אחד מהמחשבון פותח פרויקט (או מעדכן פרויקט קיים) עם כל תקציב הבסיס: הכנסה, רכש הנדסה, מכאניקה וחשמל, ושעות ומחיר לשעה לכל מחלקה. לפני השמירה רואים מה נמצא בקובץ ואפשר לתקן.
+        אם הקובץ לא מזוהה, אפשר <button class="link" id="calc-template">להוריד תבנית</button> ולהעתיק אליה את המספרים.</p>
+      <div class="form-row">
+        <label>קובץ מהמחשבון <input type="file" id="calc-file" accept=".xlsx,.xlsm,.csv"></label>
+      </div>
+      <div id="calc-preview" class="hidden">
+        <h4>פרטי הפרויקט</h4>
+        <div class="form-row" id="calc-target"></div>
+        <div class="form-row" id="calc-fields"></div>
+        <h4>תקציב בסיס</h4>
+        <div class="table-wrap"><table id="calc-lines" class="data"></table></div>
+        <div id="calc-notes"></div>
+        <div style="margin-top:12px; display:flex; gap:8px">
+          <button id="calc-save" class="btn">שמירת נתוני ההתחלה</button>
+          <button id="calc-cancel" class="btn secondary">ביטול</button>
+        </div>
+      </div>
+      <div id="calc-result" class="import-result"></div>
+    </div>
     <div class="card" id="pf-card">
       <h3>קליטת קובץ</h3>
       <p class="muted" id="pf-intro"></p>
@@ -292,6 +313,6 @@
 </main>
 
 <div id="toast" class="toast"></div>
-<script src="/static/app.js?v=9"></script>
+<script src="/static/app.js?v=10"></script>
 </body>
 </html>

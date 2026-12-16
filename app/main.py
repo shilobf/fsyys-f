@@ -18,6 +18,7 @@ from .auth import (
     hash_password, load_user, record_failure, require, token_hash, user_count, verify_password,
 )
 from .db import connect, get_settings, init_db, rows
+from .calculator import router as calculator_router
 from .fileimport import router as files_router
 from .projects import router as projects_router
 from .purchases import router as purchases_router
@@ -59,6 +60,7 @@ async def security_headers(request: Request, call_next):
 app.include_router(purchases_router)
 app.include_router(projects_router)
 app.include_router(files_router)
+app.include_router(calculator_router)
 
 ANY = require(*ROLES)
 ADMIN = require("admin")
