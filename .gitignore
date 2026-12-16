@@ -1,0 +1,27 @@
+# The real data (users, password hashes, budgets) stays on this computer only. Never upload it.
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+env/
+
+# Personal settings and secrets
+.env
+.env.*
+*.user
+.vscode/
+.idea/
+.claude/
+
+# Large or generated files
+*.zip
+*.exe
+*.log
+uploads/

@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>בקרה תקציבית לפרויקטים</title>
+  <link rel="stylesheet" href="/static/styles.css?v=9">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body class="signed-out">
+<!-- ======================= AUTH ======================= -->
+<div id="auth" class="auth">
+  <div class="welcome">
+    <div class="welcome-logo">₪</div>
+    <h1>בקרה תקציבית לפרויקטים</h1>
+    <p>תקציב, רכש, שעות ורווח לכל פרויקט, במקום אחד.</p>
+  </div>
+  <form id="login-form" class="auth-card hidden">
+    <h2>כניסה למערכת</h2>
+    <label>שם משתמש <input name="username" autocomplete="username" required></label>
+    <label>סיסמה <input type="password" name="password" autocomplete="current-password" required></label>
+    <p class="auth-error"></p>
+    <button class="btn">כניסה</button>
+  </form>
+  <form id="setup-form" class="auth-card hidden">
+    <h2>הגדרה ראשונית</h2>
+    <p class="muted">עדיין אין משתמשים במערכת. צור את חשבון מנהל המערכת הראשון.</p>
+    <label>שם משתמש <input name="username" autocomplete="username" required minlength="2"></label>
+    <label>שם מלא <input name="full_name"></label>
+    <label>סיסמה (לפחות 8 תווים) <input type="password" name="password" autocomplete="new-password" required minlength="8"></label>
+    <label>אימות סיסמה <input type="password" name="password2" autocomplete="new-password" required minlength="8"></label>
+    <p class="auth-error"></p>
+    <button class="btn">יצירת מנהל מערכת</button>
+  </form>
+</div>
+
+<header class="topbar">
+  <h1>בקרה תקציבית</h1>
+  <nav id="tabs">
+    <button data-view="projects" data-roles="admin">פרויקטים</button>
+    <button data-view="dashboard" data-roles="admin">דשבורד כללי</button>
+    <button data-view="purchases" data-roles="admin">רכש (BOM)</button>
+    <button data-view="hours">שעות וניצול</button>
+    <button data-view="import" data-roles="admin">ייבוא</button>
+    <button data-view="employees" data-roles="admin">עובדים</button>
+    <button data-view="settings" data-roles="admin">הגדרות</button>
+    <button data-view="users" data-roles="admin">משתמשים</button>
+  </nav>
+  <div class="usermenu">
+    <span id="me-name"></span>
+    <span id="me-role" class="badge role"></span>
+    <button id="btn-password" class="link">שינוי סיסמה</button>
+    <button id="btn-logout" class="link">התנתקות</button>
+  </div>
+</header>
+
+<dialog id="pw-dialog">
+  <form id="pw-form" method="dialog">
+    <h3>שינוי סיסמה</h3>
+    <label>סיסמה נוכחית <input type="password" name="current_password" autocomplete="current-password" required></label>
+    <label>סיסמה חדשה (לפחות 8 תווים) <input type="password" name="new_password" autocomplete="new-password" required minlength="8"></label>
+    <label>אימות סיסמה חדשה <input type="password" name="new_password2" autocomplete="new-password" required minlength="8"></label>
+    <p class="auth-error"></p>
+    <div class="actions"><button class="btn" value="save">שמירה</button><button class="btn secondary" value="cancel" formnovalidate>ביטול</button></div>
+  </form>
+</dialog>
+
+<main>
+  <!-- ======================= DASHBOARD (all projects) ======================= -->
+  <section id="view-dashboard" class="view">
+    <div class="grand" id="grand"></div>
+    <div class="notice hidden" id="dash-notice"></div>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid2">
+      <div class="card"><h3>% חיסכון / חריגה לפי מחלקה <span class="muted">· צפי לסיום, כל הפרויקטים</span></h3><div class="chart"><canvas id="ch-dept"></canvas></div></div>
+      <div class="card"><h3>תקציב מול תחזית לסיום לפי פרויקט</h3><div class="chart"><canvas id="ch-proj"></canvas></div></div>
+    </div>
+    <div class="card"><h3>מדדי מחלקות · כל הפרויקטים יחד</h3>
+      <div class="table-wrap"><table id="dept-profit" class="data"></table></div>
+      <p class="muted note" id="dept-profit-help"></p></div>
+    <div class="card"><h3>פרויקטים <span class="muted">· לחיצה על פרויקט פותחת אותו</span></h3>
+      <div class="table-wrap"><table id="dash-projects" class="data"></table></div></div>
+    <div class="card"><h3>התראות חריגה <span class="muted" id="alerts-count"></span></h3><div id="alerts"></div></div>
+  </section>
+
+  <!-- ======================= PROJECTS + P&L ======================= -->
+  <section id="view-projects" class="view">
+    <div id="proj-list">
+      <div class="page-head">
+        <h2>הפרויקטים שלי</h2>
+        <div class="actions">
+          <button class="btn" id="proj-new-btn">+ פתיחת פרויקט חדש</button>
+          <a class="btn secondary" href="/api/projects.csv">ייצוא ל-CSV</a>
+        </div>
+      </div>
+      <form id="proj-add" class="card form-row hidden">
+        <label>שם הפרויקט <input name="name" required></label>
+        <label>מספר פרויקט <input name="code" placeholder="כמו במקאנו"></label>
+        <label>לקוח <input name="customer"></label>
+        <label>מנהל/ת פרויקט <input name="manager"></label>
+        <label>הכנסה (מחיר מכירה) <input name="revenue" type="number" min="0" step="0.01" placeholder="אפשר גם אחר כך"></label>
+        <div class="actions"><button class="btn">יצירת הפרויקט</button><button type="button" class="btn secondary" id="proj-add-cancel">ביטול</button></div>
+      </form>
+      <div class="proj-cards" id="proj-cards"></div>
+    </div>
+    <div class="hidden" id="proj-detail">
+      <div class="pd-toolbar no-print">
+        <button class="link back" id="pd-back">→ חזרה לכל הפרויקטים</button>
+        <div class="actions">
+          <button class="btn secondary" id="pd-present">▶ מצב הצגה</button>
+          <button class="btn secondary" id="pd-print">הדפסה / שמירה כ-PDF</button>
+        </div>
+      </div>
+      <button class="btn present-exit" id="pd-present-exit">✕ יציאה ממצב הצגה</button>
+      <div class="card detail-head">
+        <div class="report-brand">דוח פרויקט · בקרה תקציבית <span id="pd-printed"></span></div>
+        <h2 id="pd-title"></h2>
+        <div class="pd-meta" id="pd-meta"></div>
+        <div class="form-row no-print edit-only" id="pd-fields">
+          <label>מספר פרויקט <input data-pfield="code" placeholder="כמו במקאנו"></label>
+          <label>לקוח <input data-pfield="customer"></label>
+          <label>מנהל/ת פרויקט <input data-pfield="manager"></label>
+          <label>תאריך התחלה <input type="date" data-pfield="start_date"></label>
+          <label>תאריך סיום מתוכנן <input type="date" data-pfield="end_date"></label>
+          <label>הכנסה (מחיר מכירה) <input type="number" min="0" step="0.01" data-pfield="revenue"></label>
+          <label>סטטוס <select data-pfield="status"><option value="active">פעיל</option><option value="closed">הסתיים</option></select></label>
+          <div class="actions">
+            <button class="link" id="pd-rename">שינוי שם</button>
+            <button class="btn danger" id="pd-delete">מחיקת פרויקט</button>
+          </div>
+        </div>
+      </div>
+      <div class="status-light" id="pd-status"></div>
+      <div class="kpis" id="pd-kpis"></div>
+      <div class="grid2 pd-charts">
+        <div class="card"><h3>תקציב מול בפועל לפי שורה</h3><div class="chart"><canvas id="ch-pd-lines"></canvas></div></div>
+        <div class="card"><h3>עלות שעות מצטברת לפי שבוע</h3><div class="chart"><canvas id="ch-pd-weekly"></canvas></div>
+          <p class="muted note" id="pd-weekly-note"></p></div>
+      </div>
+      <div class="card">
+        <h3>דוח תקציב</h3>
+        <div class="table-wrap"><table id="pd-lines" class="data"></table></div>
+        <p class="muted note no-print edit-only" id="pd-lines-help"></p>
+        <div id="pd-hours-wrap" class="hidden">
+          <h4 id="pd-hours-title"></h4>
+          <div class="table-wrap"><table id="pd-hours" class="data"></table></div>
+        </div>
+        <h4>מדדי מחלקות בפרויקט</h4>
+        <div class="table-wrap"><table id="pd-depts" class="data"></table></div>
+      </div>
+      <div class="card">
+        <h3>דוח רווח והפסד</h3>
+        <div class="table-wrap"><table id="pd-pnl" class="data pnl"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= PURCHASES (BOM) ======================= -->
+  <section id="view-purchases" class="view">
+    <div class="toolbar">
+      <span class="muted" id="pur-last"></span>
+      <button class="btn" data-goto-import="purchases">קליטת קובץ BOM</button>
+      <a class="btn secondary" href="/api/purchases/summary.csv">ייצוא סיכום ל-CSV</a>
+    </div>
+    <div class="grand" id="pur-grand"></div>
+    <div class="kpis" id="pur-lines-kpis"></div>
+    <div class="card">
+      <h3>סה"כ לפי פרויקט, BOM וערכה <span class="muted">· לחיצה על BOM פותחת את הערכות</span></h3>
+      <div class="table-wrap"><table id="pur-table" class="data"></table></div>
+      <p class="muted note">לכל פרויקט יש 2 קובצי BOM: מכאני וחשמלי. (רכש הנדסה מוקלד ידנית בדף הפרויקט.) תקציב ה-BOM הוא אותו תקציב שמופיע במסך הפרויקט. BOM בלי תקציב משלו מקבל את סכום התקציבים של הערכות שלו.</p>
+    </div>
+    <div class="card hidden" id="pur-lines-card">
+      <h3 id="pur-lines-title"></h3>
+      <div class="table-wrap"><table id="pur-lines" class="data"></table></div>
+    </div>
+  </section>
+
+  <!-- ======================= HOURS (managers + admin) ======================= -->
+  <section id="view-hours" class="view">
+    <p class="muted" id="hours-intro"></p>
+    <div class="kpis" id="hours-kpis"></div>
+    <div class="card">
+      <h3>שעות מתוכננות מול שעות בפועל</h3>
+      <div class="table-wrap"><table id="hours-table" class="data"></table></div>
+      <p class="muted note">"% ניצול שעות" = שעות בפועל מתוך השעות שתוכננו. "% ניצול תקציב" = כמה מתקציב העלויות של המחלקה בפרויקט כבר נוצל.</p>
+    </div>
+  </section>
+
+  <!-- ======================= IMPORT ======================= -->
+  <section id="view-import" class="view">
+    <div class="card" id="pf-card">
+      <h3>קליטת קובץ</h3>
+      <p class="muted" id="pf-intro"></p>
+      <div class="form-row">
+        <label>סוג הקובץ
+          <select id="pf-kind"><option value="purchases">BOM / רכש (לפרויקט אחד)</option><option value="hours">נוכחות שבועית ממקאנו (כל הפרויקטים)</option></select></label>
+        <label id="pf-line-wrap">איזה BOM
+          <select id="pf-line"></select></label>
+        <label id="pf-project-wrap">פרויקט
+          <select id="pf-project"></select></label>
+        <label id="pf-new-wrap" class="hidden">שם הפרויקט החדש <input id="pf-new"></label>
+        <label>קובץ <input type="file" id="pf-file" accept=".xlsx,.xlsm,.csv"></label>
+      </div>
+      <div id="pf-map" class="hidden">
+        <p id="pf-learned" class="learned"></p>
+        <h4>אילו עמודות בקובץ?</h4>
+        <div id="pf-map-fields" class="map-grid"></div>
+        <p class="muted" id="pf-map-info"></p>
+        <div class="table-wrap"><table id="pf-sample" class="data sample"></table></div>
+        <div style="margin-top:12px; display:flex; gap:8px">
+          <button id="pf-import" class="btn">קליטה</button>
+          <button id="pf-cancel" class="btn secondary">ביטול</button>
+        </div>
+      </div>
+      <div id="pf-result" class="import-result"></div>
+    </div>
+    <div class="card" id="hi-card">
+      <h3>קליטות נוכחות שבועיות</h3>
+      <div class="table-wrap"><table id="hi-table" class="data"></table></div>
+      <p class="muted note">כל קליטה מחליפה את השעות של כל הפרויקטים בתאריכים שבקובץ. לכן אפשר לקלוט שבוע שוב (למשל אחרי תיקון במקאנו) בלי שהשעות ייספרו פעמיים.</p>
+    </div>
+  </section>
+
+  <!-- ======================= EMPLOYEES ======================= -->
+  <section id="view-employees" class="view">
+    <div class="card">
+      <h3>עובדים ומחלקות</h3>
+      <p class="muted">כל עובד שמופיע בדוח מקאנו נכנס לכאן אוטומטית. משייכים אותו פעם אחת להנדסה, לייצור הרכבות או לייצור כבילה,
+        ומאז השעות שלו נספרות לשורת השעות של המחלקה בכל הפרויקטים.</p>
+      <div class="table-wrap"><table id="emp-table" class="data"></table></div>
+    </div>
+  </section>
+
+  <!-- ======================= SETTINGS ======================= -->
+  <section id="view-settings" class="view">
+    <div class="card">
+      <h3>הגדרות כלליות</h3>
+      <form id="settings-form" class="form-row">
+        <label>תקורות (%) <input type="number" name="overhead_pct" step="0.1" min="0" max="100" required></label>
+        <label>אזהרה מ- (% ניצול) <input type="number" name="warn_threshold" step="1" required></label>
+        <label>חריגה מעל (% ניצול) <input type="number" name="over_threshold" step="1" required></label>
+        <label>מטבע <input name="currency" maxlength="4"></label>
+        <div class="actions"><button class="btn">שמירה</button></div>
+      </form>
+    </div>
+    <div class="card">
+      <h3>שורות התקציב בכל פרויקט</h3>
+      <p class="muted">מחיר לשעה כאן הוא ברירת המחדל. אפשר לשנות אותו לכל פרויקט בנפרד במסך הפרויקט.</p>
+      <div class="table-wrap"><table id="lines-table" class="data"></table></div>
+    </div>
+    <div class="card">
+      <h3>מחלקות</h3>
+      <form id="dept-form" class="form-row">
+        <label>שם <input name="name" required></label>
+        <label>מנהל/ת <input name="manager"></label>
+        <div class="actions"><button class="btn">הוספה</button></div>
+      </form>
+      <table id="dept-table" class="data"></table>
+    </div>
+  </section>
+
+  <!-- ======================= USERS ======================= -->
+  <section id="view-users" class="view">
+    <div class="card">
+      <h3 id="user-form-title">הוספת משתמש</h3>
+      <form id="user-form" class="form-row" autocomplete="off">
+        <input type="hidden" name="id">
+        <label>שם משתמש <input name="username" required minlength="2" autocomplete="off"></label>
+        <label>שם מלא <input name="full_name"></label>
+        <label>תפקיד <select name="role" required>
+          <option value="manager">מנהל/ת מחלקה</option>
+          <option value="admin">מנהל/ת מערכת</option>
+        </select></label>
+        <label><span id="user-pw-label">סיסמה ראשונית</span> <input type="password" name="password" minlength="8" autocomplete="new-password"></label>
+        <label class="check"><input type="checkbox" name="active" checked> פעיל</label>
+        <div class="actions">
+          <button class="btn">שמירה</button>
+          <button type="button" id="user-cancel" class="btn secondary hidden">ביטול עריכה</button>
+        </div>
+        <fieldset id="user-depts" class="dept-checks hidden">
+          <legend>מחלקות בהרשאה</legend>
+          <div></div>
+        </fieldset>
+      </form>
+      <p class="muted roles-help">
+        <b>מנהל/ת מערכת</b>: הכל ·
+        <b>מנהל/ת מחלקה</b>: צפייה בלבד, רק במחלקות שלו/ה: שעות מתוכננות, שעות בפועל ואחוזי ניצול. בלי סכומי כסף.
+      </p>
+    </div>
+    <div class="card"><div class="table-wrap"><table id="users-table" class="data"></table></div></div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+<script src="/static/app.js?v=9"></script>
+</body>
+</html>
