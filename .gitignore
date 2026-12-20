@@ -25,3 +25,8 @@ env/
 *.exe
 *.log
 uploads/
+
+# Standalone build output
+build/
+dist/
+.build-venv/
