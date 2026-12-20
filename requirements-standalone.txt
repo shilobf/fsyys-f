@@ -1,0 +1,4 @@
+-r requirements.txt
+# Desktop window for the standalone exe (Edge WebView2)
+pywebview>=5.3
+pyinstaller>=6.10

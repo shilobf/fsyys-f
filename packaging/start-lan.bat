@@ -1,5 +1,5 @@
 @echo off
-rem Starts the budget system so other computers on the internal network can connect.
+rem Opens the budget system window and lets other computers on the internal network connect too.
+rem The network address is shown in the window title.
 cd /d "%~dp0"
-BudgetControl.exe --lan
-pause
+start "" BudgetControl.exe --lan

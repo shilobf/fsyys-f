@@ -11,12 +11,14 @@ if (-not (Test-Path $py)) { $py = "python" }
 $venv = Join-Path $PSScriptRoot ".build-venv"
 if (-not (Test-Path "$venv\Scripts\python.exe")) { & $py -m venv $venv }
 $vpy = "$venv\Scripts\python.exe"
-& $vpy -m pip install --quiet --disable-pip-version-check -r requirements.txt "pyinstaller>=6.10"
+& $vpy -m pip install --quiet --disable-pip-version-check -r requirements-standalone.txt
 if ($LASTEXITCODE) { throw "pip install failed" }
 
+# --windowed: an app window of its own (pywebview / Edge WebView2), no console window.
 & $vpy -m PyInstaller launcher.py `
     --name BudgetControl `
-    --onedir --console --noconfirm --clean `
+    --onedir --windowed --noconfirm --clean `
+    --icon "$PSScriptRoot\packaging\app.ico" `
     --add-data "$PSScriptRoot\static;static" `
     --collect-submodules uvicorn `
     --distpath dist --workpath build --specpath build
