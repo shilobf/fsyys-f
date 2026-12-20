@@ -225,6 +225,11 @@ def init_db() -> None:
                         (old[0],))
             con.execute("DELETE FROM settings WHERE key='purchase_mapping'")
         con.execute("DELETE FROM sessions WHERE expires_at < datetime('now')")
+        # Migration: sessions are now stored by token hash. Old rows hold raw tokens, so drop them
+        # (everyone signs in once more).
+        if not con.execute("SELECT 1 FROM settings WHERE key='session_tokens_hashed'").fetchone():
+            con.execute("DELETE FROM sessions")
+            con.execute("INSERT INTO settings(key, value) VALUES ('session_tokens_hashed', '1')")
 
 
 # code, name, kind, department (created if missing)

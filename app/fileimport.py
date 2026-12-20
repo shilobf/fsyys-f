@@ -14,6 +14,8 @@ The parse step produces normalised records and apply_purchases()/apply_hours() s
 Meckano API connector only needs to produce the same records and call apply_hours(..., source='meckano_api').
 """
 import json
+import logging
+import os
 import re
 from datetime import date, datetime, time, timedelta
 from typing import Optional
@@ -22,10 +24,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from .auth import require
 from .db import connect
-from .importer import parse_amount, parse_date, read_raw
+from .importer import FileFormatError, parse_amount, parse_date, read_raw
 
 router = APIRouter(prefix="/api/files")
 EDITORS = require("admin")
+log = logging.getLogger("budget.import")
+# Largest accepted upload. Set the same limit (or lower) on the reverse proxy.
+MAX_UPLOAD_BYTES = int(os.environ.get("BUDGET_MAX_UPLOAD_MB", "10")) * 1024 * 1024
 
 NO_KIT = "ללא ערכה"
 TOTAL_ROW = re.compile(r'^\s*(סה"?כ|סהכ|סך הכל|total|grand total)\b', re.IGNORECASE)
@@ -105,11 +110,21 @@ def parse_hours(v) -> float:
         raise ValueError(f"שעות לא תקינות: '{s}'")
 
 
+async def _upload_bytes(file: UploadFile) -> bytes:
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"הקובץ גדול מדי (עד {MAX_UPLOAD_BYTES // (1024 * 1024)}MB)")
+    return content
+
+
 def _read(file_name: str, content: bytes) -> list[list]:
     try:
         raw = read_raw(file_name, content, keep_empty=True)  # row index + 1 == Excel row number
-    except Exception as e:  # noqa: BLE001 - surface any parse failure to the user
-        raise HTTPException(400, f"שגיאה בקריאת הקובץ: {e}")
+    except FileFormatError as e:  # our own messages, written for the user
+        raise HTTPException(400, str(e))
+    except Exception:  # noqa: BLE001 - details go to the server log, not to the browser
+        log.exception("Failed to read uploaded file %r", file_name)
+        raise HTTPException(400, "לא ניתן לקרוא את הקובץ. ודא שזה קובץ xlsx או csv תקין")
     if not raw:
         raise HTTPException(400, "הקובץ ריק")
     return raw
@@ -404,7 +419,7 @@ def kinds(_: dict = Depends(EDITORS)):
 async def preview(kind: str = Form(...), project_id: Optional[int] = Form(None), file: UploadFile = File(...),
                   _: dict = Depends(EDITORS)):
     _kind(kind)
-    raw = _read(file.filename, await file.read())
+    raw = _read(file.filename, await _upload_bytes(file))
     with connect() as con:
         templates = _templates(con, kind, project_id or None)
     hr = _find_header_row(raw, kind, templates)
@@ -440,7 +455,7 @@ async def import_file(kind: str = Form(...), mapping: str = Form(...), project_i
     if kind == "hours" and m["hours"] is None:
         raise HTTPException(400, "יש לבחור את עמודת השעות")
 
-    raw = _read(file.filename, await file.read())
+    raw = _read(file.filename, await _upload_bytes(file))
     headers = raw[hr] if hr < len(raw) else []
     records, errors, skipped = extract(kind, raw, hr, m)
 

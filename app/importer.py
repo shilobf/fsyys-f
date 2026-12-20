@@ -6,6 +6,15 @@ from datetime import date, datetime
 
 from .db import get_or_create
 
+
+class FileFormatError(ValueError):
+    """A problem with the uploaded file whose message is safe to show the user as-is."""
+
+
+# Limits on what one uploaded sheet may expand to in memory.
+MAX_ROWS, MAX_COLS = 100_000, 200
+TOO_MANY_ROWS = f"בקובץ יותר מ-{MAX_ROWS:,} שורות. יש לפצל אותו"
+
 # Accepted header names (English + Hebrew) -> canonical field
 ALIASES = {
     "date": "date", "תאריך": "date",
@@ -39,17 +48,23 @@ def read_raw(filename: str, content: bytes, keep_empty: bool = False) -> list[li
         from openpyxl import load_workbook
 
         wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
-        ws = wb.active or wb.worksheets[0]
-        out: list[list] = []
-        for r in ws.iter_rows(min_row=1, values_only=True):
-            if _empty(r) and not keep_empty:
-                continue
-            out.append(list(r or []))
+        try:
+            ws = wb.active or wb.worksheets[0]
+            out: list[list] = []
+            # max_col caps sheets that declare thousands of (empty) columns.
+            for r in ws.iter_rows(min_row=1, max_col=MAX_COLS, values_only=True):
+                if _empty(r) and not keep_empty:
+                    continue
+                if len(out) >= MAX_ROWS:
+                    raise FileFormatError(TOO_MANY_ROWS)
+                out.append(list(r or []))
+        finally:
+            wb.close()
         while out and _empty(out[-1]):
             out.pop()
         return out
     if name.endswith(".xls"):
-        raise ValueError("קובץ xls ישן אינו נתמך. יש לשמור אותו באקסל בפורמט xlsx")
+        raise FileFormatError("קובץ xls ישן אינו נתמך. יש לשמור אותו באקסל בפורמט xlsx")
 
     for enc in ("utf-8-sig", "cp1255"):
         try:
@@ -58,12 +73,17 @@ def read_raw(filename: str, content: bytes, keep_empty: bool = False) -> list[li
         except UnicodeDecodeError:
             continue
     else:
-        raise ValueError("לא ניתן לפענח את קידוד הקובץ (נתמך UTF-8 או Windows-1255)")
+        raise FileFormatError("לא ניתן לפענח את קידוד הקובץ (נתמך UTF-8 או Windows-1255)")
     try:
         dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
     except csv.Error:
         dialect = csv.excel
-    rows = [r for r in csv.reader(io.StringIO(text), dialect) if keep_empty or not _empty(r)]
+    rows = []
+    for r in csv.reader(io.StringIO(text), dialect):
+        if keep_empty or not _empty(r):
+            if len(rows) >= MAX_ROWS:
+                raise FileFormatError(TOO_MANY_ROWS)
+            rows.append(r[:MAX_COLS])
     while rows and _empty(rows[-1]):
         rows.pop()
     return rows
@@ -86,7 +106,7 @@ def read_table(filename: str, content: bytes) -> list[dict]:
         except UnicodeDecodeError:
             continue
     else:
-        raise ValueError("לא ניתן לפענח את קידוד הקובץ (נתמך UTF-8 או Windows-1255)")
+        raise FileFormatError("לא ניתן לפענח את קידוד הקובץ (נתמך UTF-8 או Windows-1255)")
     sample = text[:2048]
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")

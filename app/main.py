@@ -3,18 +3,19 @@
 Everything is organized by project (not by year): each project has a budget per department,
 actual costs (purchases from the BOM + Meckano hours), overhead, forecast to completion and profit.
 """
+import logging
 import os
 import sqlite3
 from typing import Optional
 
-from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
+from fastapi import Cookie, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .auth import (
     ROLES, SESSION_COOKIE, SESSION_HOURS, check_lock, clear_failures, create_session, current_user, dept_scope,
-    hash_password, load_user, record_failure, require, user_count, verify_password,
+    hash_password, load_user, record_failure, require, token_hash, user_count, verify_password,
 )
 from .db import connect, get_settings, init_db, rows
 from .fileimport import router as files_router
@@ -23,9 +24,38 @@ from .purchases import router as purchases_router
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
 SECURE_COOKIE = os.environ.get("BUDGET_SECURE_COOKIE") == "1"  # set to 1 when served over HTTPS
+log = logging.getLogger("budget")
+_DUMMY_HASH = hash_password(os.urandom(16).hex())  # compared against when the username does not exist
 
-app = FastAPI(title="מערכת בקרה תקציבית לפרויקטים")
+# No /docs, /redoc or /openapi.json: they would show the whole API to anyone who can reach the server.
+app = FastAPI(title="מערכת בקרה תקציבית לפרויקטים", docs_url=None, redoc_url=None, openapi_url=None)
 init_db()
+
+# Browser-side isolation. Everything (scripts, styles, Chart.js) is served from this server, so the page may
+# load nothing from elsewhere and send data nowhere else. Inline style="" attributes are used by the UI and
+# Chart.js, hence 'unsafe-inline' for styles only; scripts must be files from this server.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                               "img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; "
+                               "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for k, v in SECURITY_HEADERS.items():
+        response.headers.setdefault(k, v)
+    if SECURE_COOKIE:  # served over HTTPS: tell browsers to stay on HTTPS
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    if request.url.path.startswith("/api/"):  # budget data must not stay in browser or proxy caches
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 app.include_router(purchases_router)
 app.include_router(projects_router)
 app.include_router(files_router)
@@ -81,7 +111,8 @@ def _integrity(e: sqlite3.IntegrityError):
         raise HTTPException(409, "השם כבר קיים")
     if "FOREIGN KEY" in msg:
         raise HTTPException(400, "מחלקה לא קיימת")
-    raise HTTPException(400, msg)
+    log.warning("Integrity error: %s", msg)  # details stay in the server log
+    raise HTTPException(400, "הנתונים לא נשמרו: הם סותרים נתונים קיימים")
 
 
 def _set_session_cookie(resp: Response, token: str):
@@ -114,17 +145,20 @@ def auth_setup(body: SetupIn, response: Response):
 
 
 @app.post("/api/auth/login")
-def auth_login(body: LoginIn, response: Response):
-    check_lock(body.username)
+def auth_login(body: LoginIn, request: Request, response: Response):
+    ip = request.client.host if request.client else "?"
+    check_lock(body.username, ip)
     with connect() as con:
         r = con.execute("SELECT id, password_hash, active FROM users WHERE username=?",
                         (body.username.strip(),)).fetchone()
-        if not r or not verify_password(body.password, r["password_hash"]):
-            record_failure(body.username)
+        # Hash even for an unknown user, so the response time does not tell which usernames exist.
+        ok = verify_password(body.password, r["password_hash"] if r else _DUMMY_HASH) and r is not None
+        if not ok:
+            record_failure(body.username, ip)
             raise HTTPException(401, "שם משתמש או סיסמה שגויים")
         if not r["active"]:
             raise HTTPException(403, "המשתמש מושבת. פנה למנהל המערכת")
-        clear_failures(body.username)
+        clear_failures(body.username, ip)
         _set_session_cookie(response, create_session(con, r["id"]))
         return load_user(con, r["id"])
 
@@ -133,7 +167,7 @@ def auth_login(body: LoginIn, response: Response):
 def auth_logout(response: Response, bc_session: Optional[str] = Cookie(None)):
     if bc_session:
         with connect() as con:
-            con.execute("DELETE FROM sessions WHERE token=?", (bc_session,))
+            con.execute("DELETE FROM sessions WHERE token=?", (token_hash(bc_session),))
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 
@@ -146,7 +180,7 @@ def change_password(body: PasswordIn, user: dict = Depends(ANY), bc_session: Opt
             raise HTTPException(400, "הסיסמה הנוכחית שגויה")
         con.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(body.new_password), user["id"]))
         # Sign out every other session of this user.
-        con.execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (user["id"], bc_session))
+        con.execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (user["id"], token_hash(bc_session or "")))
     return {"ok": True}
 
 
@@ -275,10 +309,14 @@ def delete_department(did: int, _: dict = Depends(ADMIN)):
 
 
 # ---------------------------------------------------------------- settings
+MANAGER_SETTINGS = ("currency", "warn_threshold", "over_threshold")  # no money values for department managers
+
+
 @app.get("/api/settings")
-def read_settings(_: dict = Depends(ANY)):
+def read_settings(user: dict = Depends(ANY)):
     with connect() as con:
-        return get_settings(con)
+        s = get_settings(con)
+    return s if user["role"] == "admin" else {k: s[k] for k in MANAGER_SETTINGS}
 
 
 @app.put("/api/settings")
